@@ -15,6 +15,82 @@ struct ProcessInfo {
     let ports: [Int]
     let workingDirectory: String?
     let icon: NSImage?
+
+    // Custom display name (user-defined)
+    var customName: String?
+    var isHidden: Bool = false
+
+    var displayName: String {
+        return customName ?? name
+    }
+
+    // Unique key for customization (directory + command)
+    var customizationKey: String {
+        let dir = workingDirectory ?? "/"
+        let cmd = fullCommand ?? name
+        return "\(dir)|\(cmd)"
+    }
+}
+
+// Process customization stored by working directory
+struct ProcessCustomization: Codable {
+    var customName: String?
+    var isHidden: Bool = false
+}
+
+class ProcessCustomizationManager {
+    static let shared = ProcessCustomizationManager()
+
+    private let userDefaultsKey = "processCustomizations"
+    private var customizations: [String: ProcessCustomization] = [:]
+
+    private init() {
+        load()
+    }
+
+    private func load() {
+        guard let data = UserDefaults.standard.data(forKey: userDefaultsKey),
+              let decoded = try? JSONDecoder().decode([String: ProcessCustomization].self, from: data) else {
+            return
+        }
+        customizations = decoded
+    }
+
+    private func save() {
+        guard let data = try? JSONEncoder().encode(customizations) else { return }
+        UserDefaults.standard.set(data, forKey: userDefaultsKey)
+    }
+
+    func getCustomization(forKey key: String) -> ProcessCustomization? {
+        return customizations[key]
+    }
+
+    func setCustomName(_ name: String?, forKey key: String) {
+        if customizations[key] == nil {
+            customizations[key] = ProcessCustomization()
+        }
+        customizations[key]?.customName = name
+        save()
+    }
+
+    func setHidden(_ hidden: Bool, forKey key: String) {
+        if customizations[key] == nil {
+            customizations[key] = ProcessCustomization()
+        }
+        customizations[key]?.isHidden = hidden
+        save()
+    }
+
+    func toggleHidden(forKey key: String) -> Bool {
+        let current = customizations[key]?.isHidden ?? false
+        setHidden(!current, forKey: key)
+        return !current
+    }
+
+    func removeCustomization(forKey key: String) {
+        customizations.removeValue(forKey: key)
+        save()
+    }
 }
 
 class PortScanner {
@@ -458,24 +534,47 @@ class PortScanner {
 
 
         // Combine regular processes and Docker containers
-        var allProcesses = processMap.map { pid, info in
-            ProcessInfo(pid: pid, name: info.name, fullCommand: info.fullCommand, ports: Array(info.ports).sorted(), workingDirectory: info.workingDirectory, icon: pidToIcon[pid] ?? nil)
+        let customizationManager = ProcessCustomizationManager.shared
+        var allProcesses = processMap.map { pid, info -> ProcessInfo in
+            var process = ProcessInfo(
+                pid: pid,
+                name: info.name,
+                fullCommand: info.fullCommand,
+                ports: Array(info.ports).sorted(),
+                workingDirectory: info.workingDirectory,
+                icon: pidToIcon[pid] ?? nil
+            )
+            let customization = customizationManager.getCustomization(forKey: process.customizationKey)
+            process.customName = customization?.customName
+            process.isHidden = customization?.isHidden ?? false
+            return process
         }
 
         // Add Docker containers as separate ProcessInfo entries
-        allProcesses += dockerContainerMap.map { containerName, info in
-            ProcessInfo(pid: info.pid, name: containerName, fullCommand: nil, ports: Array(info.ports).sorted(), workingDirectory: info.workingDirectory, icon: pidToIcon[info.pid] ?? nil)
+        allProcesses += dockerContainerMap.map { containerName, info -> ProcessInfo in
+            var process = ProcessInfo(
+                pid: info.pid,
+                name: containerName,
+                fullCommand: nil,
+                ports: Array(info.ports).sorted(),
+                workingDirectory: info.workingDirectory,
+                icon: pidToIcon[info.pid] ?? nil
+            )
+            let customization = customizationManager.getCustomization(forKey: process.customizationKey)
+            process.customName = customization?.customName
+            process.isHidden = customization?.isHidden ?? false
+            return process
         }
 
         let result: [ProcessInfo]
         if showSystemProcesses {
-            result = allProcesses.sorted { $0.name < $1.name }
+            result = allProcesses.sorted { $0.displayName < $1.displayName }
         } else {
             result = allProcesses
                 .filter { process in
                     !isSystemProcess(process.name)
                 }
-                .sorted { $0.name < $1.name }
+                .sorted { $0.displayName < $1.displayName }
         }
 
         if debugTiming {
